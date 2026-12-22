@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import html as html_lib
 import json
 import logging
 import os
 import re
+import stat
 from typing import List, Optional
 from urllib.parse import urlsplit
 
@@ -529,8 +531,62 @@ def _build_downstream_headers(
         if 300 <= status < 400 and lower == "location" and redirect_prefix:
             if value.startswith("/") and not value.startswith("//") and not _has_path_prefix(value, redirect_prefix):
                 value = redirect_prefix + value
+        # WHY: HA Ingress runs inside an iframe; same-origin COOP severs window.open() popups.
+        if lower == "cross-origin-opener-policy" and value.strip().lower() == "same-origin":
+            value = "same-origin-allow-popups"
         headers.add(name, value)
     return headers
+
+
+def _oauth_token_present(oauth_token_file: str) -> bool:
+    """Return True if oauth_token_file points to a non-empty regular file."""
+    if not oauth_token_file:
+        return False
+    try:
+        st = os.stat(oauth_token_file)
+        return stat.S_ISREG(st.st_mode) and st.st_size > 0
+    except OSError:
+        return False
+
+
+def _signin_required_response(ingress_path: str, has_terminal: bool) -> web.Response:
+    terminal_url = f"{ingress_path}/_terminal/" if ingress_path else "/_terminal/"
+    safe_terminal_url = html_lib.escape(terminal_url, quote=True)
+    terminal_controls = ""
+    if has_terminal:
+        terminal_controls = (
+            f'<p style="margin: 0 0 1rem;">'
+            f'<a href="{safe_terminal_url}" target="_blank" rel="noopener" '
+            'style="display: inline-block; padding: 0.7rem 1.4rem; border-radius: 6px; '
+            "background: #89b4fa; color: #11111b; font-weight: 600; "
+            'text-decoration: none;">Open Sign-In Terminal</a></p>'
+            f'<p style="margin: 0 0 0.75rem; font-size: 0.9rem;">'
+            f'<a href="{safe_terminal_url}" '
+            'style="color: #89b4fa; text-decoration: underline;">Open here instead</a></p>'
+        )
+    html = (
+        "<!DOCTYPE html>"
+        '<html lang="en"><head><meta charset="utf-8">'
+        '<meta http-equiv="refresh" content="3">'
+        "<title>Sign in to Google Antigravity</title>"
+        "</head>"
+        '<body style="margin: 0; min-height: 100vh; display: flex; '
+        "align-items: center; justify-content: center; "
+        "background: #11111b; color: #cdd6f4; "
+        'font-family: -apple-system, BlinkMacSystemFont, sans-serif;">'
+        '<div style="text-align: center; padding: 2rem; max-width: 30rem;">'
+        '<h1 style="margin: 0 0 0.75rem; font-size: 1.5rem;">Sign in to Google Antigravity</h1>'
+        '<p style="margin: 0 0 1.25rem; color: #a6adc8; line-height: 1.5;">'
+        "Google OAuth cannot complete inside the Home Assistant iframe. "
+        "Open the terminal in a new tab to sign in; this page will load the Web UI automatically once you finish."
+        "</p>"
+        f"{terminal_controls}"
+        '<p style="margin: 1rem 0 0; font-size: 0.85rem;">'
+        '<a href="./?skip_auth_gate=1" '
+        'style="color: #6c7086; text-decoration: underline;">Continue to Web UI anyway</a></p>'
+        "</div></body></html>"
+    )
+    return web.Response(status=200, text=html, content_type="text/html", charset="utf-8")
 
 
 def _unavailable_response(has_terminal: bool) -> web.Response:
@@ -679,8 +735,18 @@ async def _proxy_http(
     auth: HubSessionAuth,
     has_terminal: bool,
     mount_prefix: str = "",
+    oauth_token_file: str = "",
 ) -> web.StreamResponse:
     path_only = upstream_path_query.split("?", 1)[0]
+    if (
+        is_hub
+        and oauth_token_file
+        and request.method in ("GET", "HEAD")
+        and path_only in ("/", "/index.html")
+        and request.query.get("skip_auth_gate") != "1"
+        and not _oauth_token_present(oauth_token_file)
+    ):
+        return _signin_required_response(ingress_path, has_terminal)
     expect_html = is_hub and _expects_html(request, path_only)
     req_headers = _build_upstream_headers(
         request,
@@ -794,6 +860,7 @@ def _create_proxy_handler(
             auth=auth,
             has_terminal=has_terminal,
             mount_prefix=mount_prefix,
+            oauth_token_file=str(request.app.get("oauth_token_file", "")),
         )
 
     return _handler
@@ -819,7 +886,12 @@ async def _on_cleanup(app: web.Application) -> None:
         await session.close()
 
 
-def create_app(hub_url: str, token_file: str, terminal_url: str = "") -> web.Application:
+def create_app(
+    hub_url: str,
+    token_file: str,
+    terminal_url: str = "",
+    oauth_token_file: str = "",
+) -> web.Application:
     """Create the aiohttp reverse proxy application."""
     cleaned_hub = hub_url.rstrip("/")
     cleaned_terminal = terminal_url.strip().rstrip("/") if terminal_url else ""
@@ -828,6 +900,7 @@ def create_app(hub_url: str, token_file: str, terminal_url: str = "") -> web.App
     app["hub_url"] = cleaned_hub
     app["token_file"] = token_file
     app["terminal_url"] = cleaned_terminal
+    app["oauth_token_file"] = oauth_token_file
     app["auth"] = HubSessionAuth(cleaned_hub, token_file)
     app.on_startup.append(_on_startup)
     app.on_cleanup.append(_on_cleanup)
@@ -874,13 +947,18 @@ def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         default=os.environ.get("AGY_TERMINAL_URL", "http://127.0.0.1:8098"),
         help="Upstream ttyd fallback terminal URL (empty disables /_terminal)",
     )
+    parser.add_argument(
+        "--oauth-token-file",
+        default=os.environ.get("AGY_OAUTH_TOKEN_FILE", ""),
+        help="Path to the Antigravity OAuth token file for first-run sign-in gating",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: Optional[List[str]] = None) -> None:
     logging.basicConfig(level=logging.INFO, format="[ingress_proxy] %(levelname)s: %(message)s")
     args = _parse_args(argv)
-    app = create_app(args.hub_url, args.token_file, args.terminal_url)
+    app = create_app(args.hub_url, args.token_file, args.terminal_url, args.oauth_token_file)
     LOGGER.info(
         "Listening on %s:%s -> hub=%s terminal=%s",
         args.listen_host,

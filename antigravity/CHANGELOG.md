@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1
+
+- **COOP Header Fix for OAuth Popups**: Rewrites `Cross-Origin-Opener-Policy: same-origin` responses from the upstream hub to `same-origin-allow-popups` so `window.open()` popups are no longer severed inside the Home Assistant Ingress iframe.
+- **First-Run Sign-In Gate with Pop-Out Terminal**: Automatically serves a dark-themed sign-in page on `/` and `/index.html` when `/data/.gemini/antigravity-cli/antigravity-oauth-token` is missing or empty, providing a `target="_blank"` button to open `/_terminal/` in a new tab and auto-refreshing to the Web UI once signed in (with `./?skip_auth_gate=1` to bypass).
+
 ## 1.2.0
 
 - **Native Antigravity Web UI (`agy --hub`)**: Added `ingress_proxy.py` (`aiohttp`) to serve `agy --hub` behind Home Assistant Ingress by default (`ui_mode: "hub"`), handling `Host`/`Origin` rewriting, automatic bootstrap-to-session CSRF token exchange, Ingress path prefixing, streaming HTTP/RPC, and bidirectional WebSocket proxying.
