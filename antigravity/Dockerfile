@@ -31,6 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     sqlite3 \
     mosquitto-clients \
     python3 \
+    python3-aiohttp \
     python3-venv \
     nano \
     less \
@@ -84,7 +85,7 @@ RUN set -eux; \
 # Copy rootfs scripts
 COPY rootfs/ /
 
-RUN chmod +x /run.sh /ui.sh /fetch-agy.sh /agy-loop.sh
+RUN chmod +x /run.sh /ui.sh /fetch-agy.sh /agy-loop.sh /ingress_proxy.py
 
 LABEL org.opencontainers.image.title="Home Assistant Add-on: Google Antigravity CLI" \
       org.opencontainers.image.description="Google Antigravity AI coding assistant and remote-control daemon with persistent Ingress TUI" \

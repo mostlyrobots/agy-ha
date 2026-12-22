@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0
+
+- **Native Antigravity Web UI (`agy --hub`)**: Added `ingress_proxy.py` (`aiohttp`) to serve `agy --hub` behind Home Assistant Ingress by default (`ui_mode: "hub"`), handling `Host`/`Origin` rewriting, automatic bootstrap-to-session CSRF token exchange, Ingress path prefixing, streaming HTTP/RPC, and bidirectional WebSocket proxying.
+- **Configurable `ui_mode` & `/_terminal/` Escape Hatch**: Added `ui_mode` option (`"hub"` default, `"tui"` fallback) and kept the persistent `tmux` + `ttyd` terminal running on localhost at `/_terminal/` in `hub` mode.
+- **Redacted Hub Supervision**: Added `hub_supervisor_loop` to manage `agy --hub` without `--dangerously-skip-permissions`, atomically persist the bootstrap token to `/tmp/agy-hub-token`, and redact `#t=<token>` values from `/data/hub.log`.
+
 ## 1.1.1
 
 - **Remote Control Instance Prefix (`homeassistant-`)**: Sets the container hostname to `homeassistant` and configures `userSettings.cliRemoteControlHostname` / `remoteControlHostname` in `/data/.gemini/config/config.json` so the instance registers as `homeassistant-<word1>-<word2>` (e.g., `homeassistant-glowing-flare`) instead of the internal Supervisor slug `c1c196f8-antigravity-...`.

@@ -1,10 +1,10 @@
 # Google Antigravity Home Assistant Add-on Repository
 
-Home Assistant Add-on repository for **Google Antigravity CLI (`agy`)** — providing a persistent Ingress TUI, Always-Turbo permissions, automatic `remote-control` daemon supervision, and a purpose-built Home Assistant OS agent toolchain (`ha` CLI, `docker` CLI, `uv`, `ripgrep`, `gh`, `sqlite3`, `mosquitto-clients`).
+Home Assistant Add-on repository for **Google Antigravity CLI (`agy`)** — providing the native Web UI (`agy --hub`) with an optional persistent Ingress TUI (`ui_mode: "tui"` or `/_terminal/`), Always-Turbo permissions, automatic `remote-control` daemon supervision, and a purpose-built Home Assistant OS agent toolchain (`ha` CLI, `docker` CLI, `uv`, `ripgrep`, `gh`, `sqlite3`, `mosquitto-clients`).
 
 ## Add-ons in this Repository
 
-- **[Google Antigravity CLI](./antigravity)**: Persistent `tmux`-backed `agy` TUI in the Home Assistant sidebar, automatic `agy remote-control serve` background supervisor, and full Home Assistant / Supervisor / Docker management environment.
+- **[Google Antigravity CLI](./antigravity)**: Native `agy --hub` Web UI and optional persistent `tmux`-backed TUI in the Home Assistant sidebar, automatic `agy remote-control serve` background supervisor, and full Home Assistant / Supervisor / Docker management environment.
 
 ## Installation
 
