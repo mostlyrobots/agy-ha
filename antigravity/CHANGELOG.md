@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.2
+
+- **Pure-Browser Google Sign-In**: Google login now automatically switches to copy-paste auth-code mode in the browser (no terminal or `ui_mode: tui` required), replacing the v1.2.1 terminal-redirect gate.
+- **Standalone `/_signin/` Copy-Link Page**: Added a `/_signin/` fallback page that fetches the Google sign-in link, provides a one-click copy button and clickable link, and submits the pasted authorization code directly to the hub.
+
 ## 1.2.1
 
 - **COOP Header Fix for OAuth Popups**: Rewrites `Cross-Origin-Opener-Policy: same-origin` responses from the upstream hub to `same-origin-allow-popups` so `window.open()` popups are no longer severed inside the Home Assistant Ingress iframe.

@@ -10,8 +10,7 @@ import json
 import logging
 import os
 import re
-import stat
-from typing import List, Optional
+from typing import Any, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -21,6 +20,16 @@ from multidict import CIMultiDict
 LOGGER = logging.getLogger("ingress_proxy")
 
 SHIM_MARKER = "window.__AGY_INGRESS_SHIM__"
+
+LOGIN_SERVICE_PREFIX = "/exa.language_server_pb.LanguageServerService"
+LOGIN_RPC_PATH = f"{LOGIN_SERVICE_PREFIX}/Login"
+GET_LOGIN_SESSION_PATH = f"{LOGIN_SERVICE_PREFIX}/GetLoginSession"
+SWITCH_LOGIN_MODE_PATH = f"{LOGIN_SERVICE_PREFIX}/SwitchLoginToAuthCode"
+SUBMIT_LOGIN_CODE_PATH = f"{LOGIN_SERVICE_PREFIX}/SubmitLoginAuthCode"
+LOGIN_MODE_LOOPBACK = "LOGIN_SESSION_MODE_LOOPBACK"
+LOGIN_MODE_AUTH_CODE = "LOGIN_SESSION_MODE_AUTH_CODE"
+LOGIN_POLL_TIMEOUT_S = 5.0
+LOGIN_POLL_INTERVAL_S = 0.25
 
 HOP_BY_HOP_HEADERS = frozenset(
     {
@@ -538,55 +547,282 @@ def _build_downstream_headers(
     return headers
 
 
-def _oauth_token_present(oauth_token_file: str) -> bool:
-    """Return True if oauth_token_file points to a non-empty regular file."""
-    if not oauth_token_file:
-        return False
+def _schedule_login_task(app: web.Application, coro: Any) -> asyncio.Task[Any]:
+    tasks: set[asyncio.Task[Any]] = app["login_tasks"]
+    task: asyncio.Task[Any] = asyncio.create_task(coro)
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+    return task
+
+
+async def _hub_rpc_post(
+    session: aiohttp.ClientSession,
+    target: _UpstreamTarget,
+    auth: HubSessionAuth,
+    rpc_path: str,
+    payload: dict[str, Any],
+) -> Tuple[int, Any]:
+    """Call a hub Connect-RPC endpoint with localhost Host/Origin and CSRF token."""
+    token = await auth.get_session_token(session)
+    headers: dict[str, str] = {
+        "Host": target.localhost_header,
+        "Origin": target.localhost_origin,
+        "Content-Type": "application/json",
+        "Accept-Encoding": "identity",
+    }
+    if token:
+        headers["x-codeium-csrf-token"] = token
+    url = target.build_http_url(rpc_path)
+    async with session.post(url, json=payload, headers=headers) as resp:
+        if resp.status == 401 and auth.bootstrap_changed():
+            auth.invalidate()
+        raw = await resp.read()
+        text = raw.decode("utf-8", errors="replace").strip()
+        if not text:
+            return resp.status, {}
+        try:
+            return resp.status, json.loads(text)
+        except ValueError:
+            return resp.status, {"raw": text}
+
+
+async def _auto_switch_login_to_auth_code(
+    session: aiohttp.ClientSession,
+    target: _UpstreamTarget,
+    auth: HubSessionAuth,
+    *,
+    timeout_s: float = LOGIN_POLL_TIMEOUT_S,
+    interval_s: float = LOGIN_POLL_INTERVAL_S,
+) -> None:
+    """Poll GetLoginSession after Login starts and switch loopback mode to authCode."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
     try:
-        st = os.stat(oauth_token_file)
-        return stat.S_ISREG(st.st_mode) and st.st_size > 0
-    except OSError:
-        return False
+        while loop.time() < deadline:
+            status, data = await _hub_rpc_post(session, target, auth, GET_LOGIN_SESSION_PATH, {})
+            if status == 200 and isinstance(data, dict) and data.get("active"):
+                if data.get("mode") == LOGIN_MODE_LOOPBACK:
+                    await _hub_rpc_post(
+                        session,
+                        target,
+                        auth,
+                        SWITCH_LOGIN_MODE_PATH,
+                        {"openBrowser": False},
+                    )
+                return
+            await asyncio.sleep(interval_s)
+    except (aiohttp.ClientError, OSError, asyncio.CancelledError, asyncio.TimeoutError, ValueError, TypeError):
+        return
 
 
-def _signin_required_response(ingress_path: str, has_terminal: bool) -> web.Response:
-    terminal_url = f"{ingress_path}/_terminal/" if ingress_path else "/_terminal/"
-    safe_terminal_url = html_lib.escape(terminal_url, quote=True)
-    terminal_controls = ""
-    if has_terminal:
-        terminal_controls = (
-            f'<p style="margin: 0 0 1rem;">'
-            f'<a href="{safe_terminal_url}" target="_blank" rel="noopener" '
-            'style="display: inline-block; padding: 0.7rem 1.4rem; border-radius: 6px; '
-            "background: #89b4fa; color: #11111b; font-weight: 600; "
-            'text-decoration: none;">Open Sign-In Terminal</a></p>'
-            f'<p style="margin: 0 0 0.75rem; font-size: 0.9rem;">'
-            f'<a href="{safe_terminal_url}" '
-            'style="color: #89b4fa; text-decoration: underline;">Open here instead</a></p>'
-        )
+async def _background_login_rpc(
+    session: aiohttp.ClientSession,
+    target: _UpstreamTarget,
+    auth: HubSessionAuth,
+) -> None:
+    """Run the blocking hub Login RPC in the background."""
+    try:
+        await _hub_rpc_post(session, target, auth, LOGIN_RPC_PATH, {})
+    except (aiohttp.ClientError, OSError, asyncio.CancelledError, asyncio.TimeoutError, ValueError, TypeError):
+        return
+
+
+def _signin_page_response(ingress_path: str) -> web.Response:
+    signin_base = f"{ingress_path}/_signin/" if ingress_path else "/_signin/"
+    home_url = f"{ingress_path}/" if ingress_path else "/"
+    safe_home_url = html_lib.escape(home_url, quote=True)
+    base_js = _json_for_script(signin_base)
+    home_js = _json_for_script(home_url)
     html = (
         "<!DOCTYPE html>"
         '<html lang="en"><head><meta charset="utf-8">'
-        '<meta http-equiv="refresh" content="3">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
         "<title>Sign in to Google Antigravity</title>"
-        "</head>"
-        '<body style="margin: 0; min-height: 100vh; display: flex; '
-        "align-items: center; justify-content: center; "
-        "background: #11111b; color: #cdd6f4; "
-        'font-family: -apple-system, BlinkMacSystemFont, sans-serif;">'
-        '<div style="text-align: center; padding: 2rem; max-width: 30rem;">'
-        '<h1 style="margin: 0 0 0.75rem; font-size: 1.5rem;">Sign in to Google Antigravity</h1>'
-        '<p style="margin: 0 0 1.25rem; color: #a6adc8; line-height: 1.5;">'
-        "Google OAuth cannot complete inside the Home Assistant iframe. "
-        "Open the terminal in a new tab to sign in; this page will load the Web UI automatically once you finish."
-        "</p>"
-        f"{terminal_controls}"
-        '<p style="margin: 1rem 0 0; font-size: 0.85rem;">'
-        '<a href="./?skip_auth_gate=1" '
-        'style="color: #6c7086; text-decoration: underline;">Continue to Web UI anyway</a></p>'
-        "</div></body></html>"
+        "<style>"
+        "body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
+        "background:#11111b;color:#cdd6f4;font-family:-apple-system,BlinkMacSystemFont,sans-serif;}"
+        ".card{width:100%;max-width:34rem;padding:2rem;background:#181825;border-radius:12px;"
+        "box-shadow:0 8px 32px rgba(0,0,0,0.4);box-sizing:border-box;}"
+        "h1{margin:0 0 0.75rem;font-size:1.5rem;}"
+        "p{margin:0 0 1rem;color:#a6adc8;line-height:1.5;font-size:0.95rem;}"
+        "button,.btn{display:inline-block;padding:0.65rem 1.2rem;border:none;border-radius:6px;"
+        "background:#89b4fa;color:#11111b;font-weight:600;font-size:0.95rem;cursor:pointer;"
+        "text-decoration:none;}"
+        "button.secondary,.btn.secondary{background:#313244;color:#cdd6f4;}"
+        "button:disabled{opacity:0.6;cursor:not-allowed;}"
+        ".row{display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;margin:0.75rem 0;}"
+        ".url-box{word-break:break-all;background:#11111b;padding:0.75rem;border-radius:6px;"
+        "font-family:monospace;font-size:0.8rem;color:#89b4fa;margin:0.75rem 0;}"
+        "input[type=text]{flex:1;min-width:14rem;padding:0.65rem 0.8rem;border:1px solid #45475a;"
+        "border-radius:6px;background:#11111b;color:#cdd6f4;font-size:0.95rem;box-sizing:border-box;}"
+        ".status{min-height:1.25rem;margin-top:0.75rem;font-size:0.9rem;color:#a6e3a1;}"
+        ".status.error{color:#f38ba8;}"
+        ".hidden{display:none;}"
+        "</style></head><body><div class='card'>"
+        "<h1>Sign in to Google Antigravity</h1>"
+        "<p>Sign in directly from your browser using a one-time authorization code — no terminal needed.</p>"
+        "<div class='row'><button id='start-btn' type='button'>Get Google Sign-In Link</button></div>"
+        "<div id='link-section' class='hidden'>"
+        "<p>1. Open this link in a new tab (or copy it), sign in with Google, and copy the code shown:</p>"
+        "<div id='auth-url-text' class='url-box'></div>"
+        "<div class='row'>"
+        "<a id='auth-link' class='btn' href='#' target='_blank' rel='noopener'>Open Sign-In Page</a>"
+        "<button id='copy-btn' class='secondary' type='button'>Copy Link</button>"
+        "</div>"
+        "<p>2. Paste the authorization code below:</p>"
+        "<div class='row'>"
+        "<input id='code-input' type='text' placeholder='Paste authorization code here' autocomplete='off'>"
+        "<button id='submit-btn' type='button'>Submit Code</button>"
+        "</div></div>"
+        "<div id='status' class='status'></div>"
+        "<p style='margin:1.25rem 0 0;font-size:0.85rem;'>"
+        f"<a href='{safe_home_url}' style='color:#6c7086;text-decoration:underline;'>Back to Web UI</a></p>"
+        "</div><script>(function(){"
+        f"var base={base_js};"
+        f"var home={home_js};"
+        "var startBtn=document.getElementById('start-btn');"
+        "var linkSection=document.getElementById('link-section');"
+        "var authUrlText=document.getElementById('auth-url-text');"
+        "var authLink=document.getElementById('auth-link');"
+        "var copyBtn=document.getElementById('copy-btn');"
+        "var codeInput=document.getElementById('code-input');"
+        "var submitBtn=document.getElementById('submit-btn');"
+        "var statusEl=document.getElementById('status');"
+        "var currentUrl='';"
+        "function setStatus(msg,isErr){statusEl.textContent=msg;statusEl.className=isErr?'status error':'status';}"
+        "function fallbackCopy(text){"
+        "var ta=document.createElement('textarea');"
+        "ta.value=text;ta.style.position='fixed';ta.style.opacity='0';"
+        "document.body.appendChild(ta);ta.focus();ta.select();"
+        "var ok=false;"
+        "try{ok=document.execCommand('copy');}catch(_err){ok=false;}"
+        "document.body.removeChild(ta);return ok;}"
+        "startBtn.addEventListener('click',function(){"
+        "startBtn.disabled=true;setStatus('Requesting Google sign-in link...',false);"
+        "fetch(base+'start',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})"
+        ".then(function(r){return r.json().then(function(d){return{ok:r.ok,data:d};});})"
+        ".then(function(res){"
+        "if(!res.ok||!res.data||!res.data.authUrl){"
+        "setStatus((res.data&&res.data.error)||'Could not get sign-in link.',true);return;}"
+        "currentUrl=res.data.authUrl;"
+        "authUrlText.textContent=currentUrl;"
+        "authLink.href=currentUrl;"
+        "linkSection.className='';"
+        "setStatus('Sign-in link ready.',false);})"
+        ".catch(function(err){setStatus('Request failed: '+String(err),true);})"
+        ".finally(function(){startBtn.disabled=false;});});"
+        "copyBtn.addEventListener('click',function(){"
+        "if(!currentUrl){return;}"
+        "if(navigator.clipboard&&navigator.clipboard.writeText){"
+        "navigator.clipboard.writeText(currentUrl).then(function(){setStatus('Link copied to clipboard.',false);})"
+        ".catch(function(){setStatus(fallbackCopy(currentUrl)?'Link copied to clipboard.':'Copy failed; please copy the link manually.',false);});"
+        "}else{setStatus(fallbackCopy(currentUrl)?'Link copied to clipboard.':'Copy failed; please copy the link manually.',false);}});"
+        "submitBtn.addEventListener('click',function(){"
+        "var code=(codeInput.value||'').trim();"
+        "if(!code){setStatus('Please paste the authorization code first.',true);return;}"
+        "submitBtn.disabled=true;setStatus('Submitting authorization code...',false);"
+        "fetch(base+'submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:code})})"
+        ".then(function(r){return r.json().then(function(d){return{ok:r.ok,data:d};});})"
+        ".then(function(res){"
+        "if(!res.ok){setStatus((res.data&&res.data.error)||'Code was rejected. Please try again.',true);return;}"
+        "setStatus('Signed in! Redirecting to Web UI...',false);"
+        "window.location.href=home;})"
+        ".catch(function(err){setStatus('Submit failed: '+String(err),true);})"
+        ".finally(function(){submitBtn.disabled=false;});});"
+        "})();</script></body></html>"
     )
     return web.Response(status=200, text=html, content_type="text/html", charset="utf-8")
+
+
+async def _signin_get_handler(request: web.Request) -> web.Response:
+    ingress_path = normalize_ingress_path(request.headers.get("X-Ingress-Path", ""))
+    return _signin_page_response(ingress_path)
+
+
+async def _signin_start_handler(request: web.Request) -> web.Response:
+    session: aiohttp.ClientSession = request.app["client_session"]
+    target: _UpstreamTarget = request.app["hub_target"]
+    auth: HubSessionAuth = request.app["auth"]
+
+    try:
+        status, data = await _hub_rpc_post(session, target, auth, GET_LOGIN_SESSION_PATH, {})
+        if status != 200 or not isinstance(data, dict):
+            return web.json_response(
+                {"error": f"Hub GetLoginSession returned HTTP {status}"},
+                status=502,
+            )
+
+        if not data.get("active"):
+            _schedule_login_task(request.app, _background_login_rpc(session, target, auth))
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + LOGIN_POLL_TIMEOUT_S
+            while loop.time() < deadline:
+                await asyncio.sleep(LOGIN_POLL_INTERVAL_S)
+                status, data = await _hub_rpc_post(session, target, auth, GET_LOGIN_SESSION_PATH, {})
+                if status == 200 and isinstance(data, dict) and data.get("active"):
+                    break
+            else:
+                return web.json_response(
+                    {"error": "Timed out waiting for login session to become active."},
+                    status=502,
+                )
+
+        if data.get("mode") != LOGIN_MODE_AUTH_CODE:
+            sw_status, sw_data = await _hub_rpc_post(
+                session,
+                target,
+                auth,
+                SWITCH_LOGIN_MODE_PATH,
+                {"openBrowser": False},
+            )
+            if sw_status != 200 or not isinstance(sw_data, dict):
+                return web.json_response(
+                    {"error": f"Hub SwitchLoginToAuthCode returned HTTP {sw_status}"},
+                    status=502,
+                )
+            data = sw_data
+
+        auth_url = data.get("authUrl")
+        if not isinstance(auth_url, str) or not auth_url:
+            return web.json_response(
+                {"error": "Hub did not return an authorization URL."},
+                status=502,
+            )
+        return web.json_response({"authUrl": auth_url, "mode": data.get("mode", "")})
+    except (aiohttp.ClientError, OSError, asyncio.TimeoutError) as exc:
+        LOGGER.warning("Sign-in start failed: %s", exc)
+        return web.json_response({"error": f"Hub unavailable: {exc}"}, status=503)
+
+
+async def _signin_submit_handler(request: web.Request) -> web.Response:
+    try:
+        payload = await request.json()
+    except (ValueError, TypeError, UnicodeDecodeError):
+        return web.json_response({"error": "Invalid JSON body."}, status=400)
+
+    if not isinstance(payload, dict):
+        return web.json_response({"error": "JSON body must be an object."}, status=400)
+    raw_code = payload.get("code")
+    if not isinstance(raw_code, str) or not raw_code.strip():
+        return web.json_response({"error": "Authorization code is required."}, status=400)
+    code = raw_code.strip()
+
+    session: aiohttp.ClientSession = request.app["client_session"]
+    target: _UpstreamTarget = request.app["hub_target"]
+    auth: HubSessionAuth = request.app["auth"]
+    try:
+        status, data = await _hub_rpc_post(
+            session,
+            target,
+            auth,
+            SUBMIT_LOGIN_CODE_PATH,
+            {"code": code},
+        )
+        body = data if isinstance(data, dict) else {"result": data}
+        return web.json_response(body, status=status)
+    except (aiohttp.ClientError, OSError, asyncio.TimeoutError) as exc:
+        LOGGER.warning("Sign-in submit failed: %s", exc)
+        return web.json_response({"error": f"Hub unavailable: {exc}"}, status=503)
 
 
 def _unavailable_response(has_terminal: bool) -> web.Response:
@@ -735,18 +971,13 @@ async def _proxy_http(
     auth: HubSessionAuth,
     has_terminal: bool,
     mount_prefix: str = "",
-    oauth_token_file: str = "",
 ) -> web.StreamResponse:
     path_only = upstream_path_query.split("?", 1)[0]
-    if (
-        is_hub
-        and oauth_token_file
-        and request.method in ("GET", "HEAD")
-        and path_only in ("/", "/index.html")
-        and request.query.get("skip_auth_gate") != "1"
-        and not _oauth_token_present(oauth_token_file)
-    ):
-        return _signin_required_response(ingress_path, has_terminal)
+    if is_hub and request.method == "POST" and path_only == LOGIN_RPC_PATH:
+        _schedule_login_task(
+            request.app,
+            _auto_switch_login_to_auth_code(session, target, auth),
+        )
     expect_html = is_hub and _expects_html(request, path_only)
     req_headers = _build_upstream_headers(
         request,
@@ -860,7 +1091,6 @@ def _create_proxy_handler(
             auth=auth,
             has_terminal=has_terminal,
             mount_prefix=mount_prefix,
-            oauth_token_file=str(request.app.get("oauth_token_file", "")),
         )
 
     return _handler
@@ -881,6 +1111,14 @@ async def _on_startup(app: web.Application) -> None:
 
 
 async def _on_cleanup(app: web.Application) -> None:
+    tasks: set[asyncio.Task[Any]] = app.get("login_tasks", set())
+    if tasks:
+        pending = [t for t in tasks if not t.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        tasks.clear()
     session: Optional[aiohttp.ClientSession] = app.get("client_session")
     if session is not None and not session.closed:
         await session.close()
@@ -895,15 +1133,23 @@ def create_app(
     """Create the aiohttp reverse proxy application."""
     cleaned_hub = hub_url.rstrip("/")
     cleaned_terminal = terminal_url.strip().rstrip("/") if terminal_url else ""
+    hub_target = _UpstreamTarget(cleaned_hub)
 
     app = web.Application(client_max_size=64 * 1024 * 1024)
     app["hub_url"] = cleaned_hub
+    app["hub_target"] = hub_target
     app["token_file"] = token_file
     app["terminal_url"] = cleaned_terminal
     app["oauth_token_file"] = oauth_token_file
     app["auth"] = HubSessionAuth(cleaned_hub, token_file)
+    app["login_tasks"] = set()
     app.on_startup.append(_on_startup)
     app.on_cleanup.append(_on_cleanup)
+
+    app.router.add_get("/_signin", _signin_get_handler)
+    app.router.add_get("/_signin/", _signin_get_handler)
+    app.router.add_post("/_signin/start", _signin_start_handler)
+    app.router.add_post("/_signin/submit", _signin_submit_handler)
 
     if cleaned_terminal:
         terminal_target = _UpstreamTarget(cleaned_terminal)
@@ -914,7 +1160,6 @@ def create_app(
             _create_proxy_handler(terminal_target, is_hub=False, mount_prefix="/_terminal"),
         )
 
-    hub_target = _UpstreamTarget(cleaned_hub)
     app.router.add_route("*", "/{tail:.*}", _create_proxy_handler(hub_target, is_hub=True))
     return app
 

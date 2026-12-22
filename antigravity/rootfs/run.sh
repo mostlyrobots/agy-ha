@@ -396,6 +396,5 @@ else
     --listen-port 8099 \
     --hub-url http://127.0.0.1:4400 \
     --token-file /tmp/agy-hub-token \
-    --terminal-url http://127.0.0.1:8098 \
-    --oauth-token-file /data/.gemini/antigravity-cli/antigravity-oauth-token
+    --terminal-url http://127.0.0.1:8098
 fi
