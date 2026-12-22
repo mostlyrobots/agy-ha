@@ -1,7 +1,7 @@
 name: "Google Antigravity CLI"
 slug: "antigravity"
-description: "Google Antigravity AI coding assistant and remote-control daemon with persistent Ingress TUI"
-version: "1.1.1"
+description: "Google Antigravity AI coding assistant and remote-control daemon with native Web UI and Ingress terminal fallback"
+version: "1.2.0"
 url: "https://github.com/mostlyrobots/agy-ha"
 image: "ghcr.io/mostlyrobots/{arch}-addon-antigravity"
 hostname: "homeassistant"
@@ -35,10 +35,12 @@ environment:
 options:
   instance_name: "homeassistant"
   auto_start_remote_control: true
+  ui_mode: "hub"
   git_user_name: ""
   git_user_email: ""
 schema:
   instance_name: "str?"
   auto_start_remote_control: "bool?"
+  ui_mode: "list(hub|tui)?"
   git_user_name: "str?"
   git_user_email: "str?"

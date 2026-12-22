@@ -48,6 +48,7 @@ chmod +x /etc/profile.d/antigravity.sh
 OPTIONS_FILE="/data/options.json"
 INSTANCE_NAME="homeassistant"
 AUTO_START_DAEMON="true"
+UI_MODE="hub"
 GIT_USER_NAME=""
 GIT_USER_EMAIL=""
 
@@ -57,6 +58,16 @@ if [ -f "${OPTIONS_FILE}" ]; then
 
   OPT_AUTO_START="$(jq -r 'if .auto_start_remote_control == false then "false" else "true" end' "${OPTIONS_FILE}")"
   AUTO_START_DAEMON="${OPT_AUTO_START}"
+
+  OPT_UI_MODE="$(jq -r '.ui_mode // empty' "${OPTIONS_FILE}")"
+  case "${OPT_UI_MODE}" in
+    hub|tui) UI_MODE="${OPT_UI_MODE}" ;;
+    "") UI_MODE="hub" ;;
+    *)
+      echo "[Antigravity] Invalid ui_mode '${OPT_UI_MODE}'; falling back to 'hub'."
+      UI_MODE="hub"
+      ;;
+  esac
 
   GIT_USER_NAME="$(jq -r '.git_user_name // empty' "${OPTIONS_FILE}")"
   GIT_USER_EMAIL="$(jq -r '.git_user_email // empty' "${OPTIONS_FILE}")"
@@ -293,8 +304,55 @@ daemon_supervisor_loop() {
 daemon_supervisor_loop &
 SUPERVISOR_PID=$!
 
+HUB_SUPERVISOR_PID=""
+TTYD_PID=""
+
+hub_supervisor_loop() {
+  echo "[Antigravity] Hub Web UI supervisor started (port 4400)."
+  local HUB_TOKEN_FILE="/tmp/agy-hub-token"
+  local HUB_LOG="/data/hub.log"
+  local LINE=""
+  local TOKEN=""
+  local TMP_TOKEN=""
+  local REDACTED=""
+
+  while true; do
+    echo "[Antigravity] Starting agy --hub on 127.0.0.1:4400..." >> "${HUB_LOG}"
+    rm -f "${HUB_TOKEN_FILE}"
+    cd /config
+    set +e
+    env -u ANTIGRAVITY_CDE BROWSER=true /usr/local/bin/agy --hub --hub-port 4400 2>&1 | while IFS= read -r LINE || [ -n "${LINE}" ]; do
+      REDACTED="${LINE}"
+      if [[ "${LINE}" =~ \#t=([A-Za-z0-9_-]+) ]]; then
+        TOKEN="${BASH_REMATCH[1]}"
+        TMP_TOKEN="$(mktemp /tmp/agy-hub-token.XXXXXX)"
+        chmod 600 "${TMP_TOKEN}"
+        printf '%s\n' "${TOKEN}" > "${TMP_TOKEN}"
+        mv -f "${TMP_TOKEN}" "${HUB_TOKEN_FILE}"
+        while [[ "${REDACTED}" =~ \#t=([A-Za-z0-9_-]+) ]]; do
+          REDACTED="${REDACTED//#t=${BASH_REMATCH[1]}/#t=[REDACTED]}"
+        done
+      fi
+      printf '%s\n' "${REDACTED}" >> "${HUB_LOG}"
+    done
+    local EXIT_CODE="${PIPESTATUS[0]}"
+    set -e
+    rm -f "${HUB_TOKEN_FILE}"
+    echo "[Antigravity] agy --hub exited (code ${EXIT_CODE}). Restarting in 5s..." >> "${HUB_LOG}"
+    echo "[Antigravity] agy --hub exited (code ${EXIT_CODE}). Restarting in 5s..."
+    sleep 5
+  done
+}
+
 cleanup() {
   echo "[Antigravity] Shutting down add-on..."
+  if [ -n "${HUB_SUPERVISOR_PID}" ] && kill -0 "${HUB_SUPERVISOR_PID}" 2>/dev/null; then
+    kill "${HUB_SUPERVISOR_PID}" 2>/dev/null || true
+  fi
+  pkill -f "agy.*--hub" 2>/dev/null || true
+  if [ -n "${TTYD_PID}" ] && kill -0 "${TTYD_PID}" 2>/dev/null; then
+    kill "${TTYD_PID}" 2>/dev/null || true
+  fi
   kill "${SUPERVISOR_PID}" 2>/dev/null || true
   stop_daemon
   tmux kill-server 2>/dev/null || true
@@ -304,14 +362,39 @@ cleanup() {
 
 trap cleanup SIGTERM SIGINT
 
-# 8. Start ttyd on Ingress port 8099
-echo "[Antigravity] Starting Ingress terminal on port 8099..."
+# 8. Start Ingress UI on port 8099 (ui_mode: hub | tui)
 cd /config
-exec ttyd \
-  -p 8099 \
-  -W \
-  -t fontSize=14 \
-  -t fontFamily="JetBrains Mono, Fira Code, monospace" \
-  -t disableLeaveAlert=true \
-  -t theme='{"background": "#11111b", "foreground": "#cdd6f4"}' \
-  /ui.sh
+if [ "${UI_MODE}" = "tui" ]; then
+  echo "[Antigravity] Starting Ingress terminal on port 8099 (ui_mode=tui)..."
+  exec ttyd \
+    -p 8099 \
+    -W \
+    -t fontSize=14 \
+    -t fontFamily="JetBrains Mono, Fira Code, monospace" \
+    -t disableLeaveAlert=true \
+    -t theme='{"background": "#11111b", "foreground": "#cdd6f4"}' \
+    /ui.sh
+else
+  echo "[Antigravity] Starting Antigravity Web UI hub supervisor and fallback terminal (ui_mode=hub)..."
+  hub_supervisor_loop &
+  HUB_SUPERVISOR_PID=$!
+
+  ttyd \
+    -i 127.0.0.1 \
+    -p 8098 \
+    -W \
+    -t fontSize=14 \
+    -t fontFamily="JetBrains Mono, Fira Code, monospace" \
+    -t disableLeaveAlert=true \
+    -t theme='{"background": "#11111b", "foreground": "#cdd6f4"}' \
+    /ui.sh &
+  TTYD_PID=$!
+
+  echo "[Antigravity] Starting Ingress reverse proxy on port 8099..."
+  exec python3 /ingress_proxy.py \
+    --listen-host 0.0.0.0 \
+    --listen-port 8099 \
+    --hub-url http://127.0.0.1:4400 \
+    --token-file /tmp/agy-hub-token \
+    --terminal-url http://127.0.0.1:8098
+fi
