@@ -503,8 +503,15 @@ def test_rewrite_hub_html_fuzz_idempotence_and_invariants() -> None:
         boundary_ref = f"{prefix}x/{root_slug}" if prefix else f"/other/{root_slug}"
         already_ref = f"{prefix}/{root_slug}" if prefix else f"/{root_slug}"
 
+        tag = rng.choice(["script", "link", "img"])
+        root_elem = (
+            f"<script {attr_name}={quote}/{root_slug}{quote}></script>"
+            if tag == "script"
+            else f"<{tag} {attr_name}={quote}/{root_slug}{quote}>"
+        )
+
         parts = [
-            f"<{rng.choice(['script', 'link', 'img'])} {attr_name}={quote}/{root_slug}{quote}>",
+            root_elem,
             f"<a href={quote}{ext_url}{quote}>ext</a>",
             f"<script src={quote}{proto_rel}{quote}></script>",
             f'<img src="data:image/svg+xml,<svg/>">',
