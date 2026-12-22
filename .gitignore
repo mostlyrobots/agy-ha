@@ -2,3 +2,7 @@
 *.log
 .data/
 .agents/
+local/
+__pycache__/
+*.pyc
+.pytest_cache/
