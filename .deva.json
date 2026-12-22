@@ -1,0 +1,91 @@
+{
+  "project_name": "agy",
+  "spec_files": [
+    "SPEC.md"
+  ],
+  "quarantine_globs": [
+    "tests/proposed/**"
+  ],
+  "holdout_globs": [
+    "tests/holdout/**",
+    "tests/e2e/**",
+    "tests/mutation/**",
+    "tests/mutation_manifest.json"
+  ],
+  "frozen_contracts": [],
+  "production_globs": [
+    "antigravity/rootfs/**",
+    "antigravity/Dockerfile"
+  ],
+  "require_first_error_wrapper": true,
+  "nontrivial_prod_line_threshold": 0,
+  "impact_rules": [
+    {
+      "globs": [
+        "antigravity/rootfs/*.sh",
+        "antigravity/rootfs/**/*.sh"
+      ],
+      "commands": [
+        "bash -n antigravity/rootfs/run.sh antigravity/rootfs/ui.sh antigravity/rootfs/fetch-agy.sh antigravity/rootfs/agy-loop.sh"
+      ]
+    },
+    {
+      "globs": [
+        "**/*.yaml",
+        "**/*.yml"
+      ],
+      "commands": [
+        "python3 -c \"import pathlib, yaml; [yaml.safe_load(p.read_text(encoding='utf-8')) for p in sorted(pathlib.Path('.').rglob('*.yaml')) + sorted(pathlib.Path('.').rglob('*.yml')) if '.git' not in p.parts]\""
+      ]
+    }
+  ],
+  "license_boundaries": [],
+  "vetoes": [],
+  "doc_headers": {
+    "require_purpose": false,
+    "spdx_by_glob": {}
+  },
+  "turn_verifier": {
+    "enabled": true,
+    "subagent_model": "Gemini Helium (Medium)",
+    "high_stakes_subagent_model": "Gemini Helium (High)",
+    "swarm_models": [
+      "Gemini Helium (Medium)",
+      "gemini-helium-medium",
+      "Gemini Helium (High)",
+      "gemini-helium-high",
+      "Gemini Neon (Medium)",
+      "gemini-4-neon-medium"
+    ],
+    "high_stakes_swarm_models": [
+      "Gemini Helium (High)",
+      "gemini-helium-high",
+      "Gemini Neon (Medium)",
+      "gemini-4-neon-medium"
+    ],
+    "skip_if_critic_approved": true,
+    "high_stakes_globs": [
+      "**/auth/**",
+      "**/security/**",
+      "**/crypto/**",
+      "**/migrations/**",
+      "hooks/**",
+      ".agents/**",
+      "antigravity/Dockerfile",
+      ".github/workflows/**"
+    ],
+    "high_stakes_diff_lines": 150,
+    "high_stakes_file_count": 5,
+    "max_reuse_rounds": 5
+  },
+  "adversarial_critic": {
+    "subagent_model": "Gemini Helium (High)",
+    "swarm_models": [
+      "Gemini Helium (High)",
+      "gemini-helium-high",
+      "Gemini Neon (Medium)",
+      "gemini-4-neon-medium"
+    ]
+  },
+  "override_workspace_hooks": false
+}
