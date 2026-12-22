@@ -35,7 +35,10 @@ HOP_BY_HOP_HEADERS = frozenset(
 )
 
 _HEAD_OPEN_RE = re.compile(r"<head(?:\s[^>]*)?>", re.IGNORECASE)
-_SCRIPT_SPLIT_RE = re.compile(r"(<script\b[^>]*>.*?</script>)", re.IGNORECASE | re.DOTALL)
+_SCRIPT_BLOCK_RE = re.compile(
+    r"(<script\b(?:\"[^\"]*\"|'[^']*'|[^\"'>])*>)(.*?)(</script\s*>)",
+    re.IGNORECASE | re.DOTALL,
+)
 _ATTR_RE = re.compile(r'(?<![A-Za-z0-9_.\-$])((?:src|href)\s*=\s*)(["\'])(/(?!/)[^"\']*)\2', re.IGNORECASE)
 _APP_CONFIG_START_RE = re.compile(r"window\.__APP_CONFIG__\s*=\s*\{")
 _CSRF_QUOTED_RE = re.compile(
@@ -133,10 +136,17 @@ def _rewrite_static_attributes(html: str, prefix: str) -> str:
             return match.group(0)
         return f"{attr_lead}{quote}{prefix}{value}{quote}"
 
-    parts = _SCRIPT_SPLIT_RE.split(html)
-    for idx in range(0, len(parts), 2):
-        parts[idx] = _ATTR_RE.sub(_replace_attr, parts[idx])
-    return "".join(parts)
+    chunks: List[str] = []
+    pos = 0
+    for match in _SCRIPT_BLOCK_RE.finditer(html):
+        chunks.append(_ATTR_RE.sub(_replace_attr, html[pos : match.start()]))
+        open_tag, body, close_tag = match.group(1), match.group(2), match.group(3)
+        chunks.append(_ATTR_RE.sub(_replace_attr, open_tag))
+        chunks.append(body)
+        chunks.append(close_tag)
+        pos = match.end()
+    chunks.append(_ATTR_RE.sub(_replace_attr, html[pos:]))
+    return "".join(chunks)
 
 
 def _build_ingress_shim(prefix: str, csrf_token: str) -> str:
