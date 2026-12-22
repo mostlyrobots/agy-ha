@@ -184,7 +184,7 @@ def _build_strict_hub_app(
     html_body: Optional[str] = None,
     recorded_headers: Optional[List[Dict[str, str]]] = None,
 ) -> web.Application:
-    app = web.Application()
+    app = web.Application(client_max_size=16 * 1024 * 1024)
 
     def _guard(request: web.Request) -> Optional[web.Response]:
         port = get_port()
@@ -902,10 +902,8 @@ def test_proxy_streaming_chunked_post_forwards_incrementally(tmp_path: Path) -> 
             resp = web.StreamResponse(status=200, headers={"Content-Type": "text/plain"})
             await resp.prepare(request)
             await resp.write(b"chunk-1\n")
-            await resp.drain()
             await asyncio.wait_for(allow_second_chunk.wait(), timeout=5.0)
             await resp.write(b"chunk-2\n")
-            await resp.drain()
             await resp.write_eof()
             return resp
 
