@@ -868,14 +868,17 @@ async def _signin_get_handler(request: web.Request) -> web.Response:
 
 
 def _parse_token_expiry(raw_expiry: Any) -> Optional[float]:
+    def _normalize_epoch(val: float) -> float:
+        return val / 1000.0 if val > 1e12 else val
+
     if isinstance(raw_expiry, (int, float)) and not isinstance(raw_expiry, bool):
-        return float(raw_expiry)
+        return _normalize_epoch(float(raw_expiry))
     if isinstance(raw_expiry, str):
         text = raw_expiry.strip()
         if not text:
             return None
         try:
-            return float(text)
+            return _normalize_epoch(float(text))
         except ValueError:
             pass
         iso = text[:-1] + "+00:00" if text.endswith("Z") else text
@@ -974,14 +977,9 @@ def _inspect_oauth_token_file(oauth_token_file: str) -> dict[str, Any]:
 
     has_refresh = bool(data.get("refresh_token") or data.get("refreshToken"))
     has_access = bool(data.get("access_token") or data.get("accessToken") or data.get("token"))
-    raw_expiry = (
-        data.get("expiry")
-        if "expiry" in data
-        else data.get("expires_at")
-        if "expires_at" in data
-        else data.get("expiresAt")
-        if "expiresAt" in data
-        else data.get("exp")
+    raw_expiry = next(
+        (data[k] for k in ("expiry", "expires_at", "expiresAt", "exp") if data.get(k) not in (None, "")),
+        None,
     )
     expiry_ts = _parse_token_expiry(raw_expiry)
     token_expired: Optional[bool] = None if expiry_ts is None else (expiry_ts <= time.time())

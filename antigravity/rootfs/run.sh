@@ -258,16 +258,15 @@ has_usable_oauth_token() {
   [ -s "${TOKEN_FILE}" ] || return 1
   local FIRST_CHAR
   FIRST_CHAR="$(sed -n '/[^[:space:]]/{s/^[[:space:]]*\(.\).*/\1/p;q;}' "${TOKEN_FILE}" 2>/dev/null || true)"
+  [ -n "${FIRST_CHAR}" ] || return 1
   # Non-JSON opaque token format: defer validation to agy itself.
   if [ "${FIRST_CHAR}" != "{" ]; then
     return 0
   fi
   jq -e '
     type == "object" and
-    (
-      ((.refresh_token // .refreshToken // "") | tostring | length > 0) or
-      ((.access_token // .accessToken // .token // "") | tostring | length > 0)
-    )
+    ([.refresh_token, .refreshToken, .access_token, .accessToken, .token] |
+      any(type == "string" and (gsub("^[[:space:]]+|[[:space:]]+$"; "") | length > 0)))
   ' "${TOKEN_FILE}" >/dev/null 2>&1
 }
 
