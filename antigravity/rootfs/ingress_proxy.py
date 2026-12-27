@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from datetime import datetime, timezone
 import html as html_lib
 import json
 import logging
 import os
 import re
+import time
 from typing import Any, List, Optional, Tuple
 from urllib.parse import urlsplit
 
@@ -865,6 +867,171 @@ async def _signin_get_handler(request: web.Request) -> web.Response:
     return _signin_page_response(ingress_path)
 
 
+def _parse_token_expiry(raw_expiry: Any) -> Optional[float]:
+    if isinstance(raw_expiry, (int, float)) and not isinstance(raw_expiry, bool):
+        return float(raw_expiry)
+    if isinstance(raw_expiry, str):
+        text = raw_expiry.strip()
+        if not text:
+            return None
+        try:
+            return float(text)
+        except ValueError:
+            pass
+        iso = text[:-1] + "+00:00" if text.endswith("Z") else text
+        try:
+            dt = datetime.fromisoformat(iso)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def _inspect_oauth_token_file(oauth_token_file: str) -> dict[str, Any]:
+    """Inspect token file metadata without ever returning or logging secret values."""
+    if not oauth_token_file:
+        return {
+            "tokenFileConfigured": False,
+            "tokenFilePresent": False,
+            "tokenFileValidJson": None,
+            "hasRefreshToken": None,
+            "tokenExpired": None,
+            "authenticated": None,
+            "reason": "oauth_token_file_not_configured",
+        }
+    try:
+        with open(oauth_token_file, "r", encoding="utf-8", errors="replace") as handle:
+            raw = handle.read().strip()
+    except FileNotFoundError:
+        return {
+            "tokenFileConfigured": True,
+            "tokenFilePresent": False,
+            "tokenFileValidJson": None,
+            "hasRefreshToken": None,
+            "tokenExpired": None,
+            "authenticated": False,
+            "reason": "token_file_missing",
+        }
+    except OSError:
+        return {
+            "tokenFileConfigured": True,
+            "tokenFilePresent": False,
+            "tokenFileValidJson": None,
+            "hasRefreshToken": None,
+            "tokenExpired": None,
+            "authenticated": None,
+            "reason": "token_file_unreadable",
+        }
+
+    if not raw:
+        return {
+            "tokenFileConfigured": True,
+            "tokenFilePresent": False,
+            "tokenFileValidJson": None,
+            "hasRefreshToken": None,
+            "tokenExpired": None,
+            "authenticated": False,
+            "reason": "token_file_empty",
+        }
+
+    if not raw.startswith("{"):
+        # Non-JSON opaque token format: do not falsely mark invalid without hub verification.
+        return {
+            "tokenFileConfigured": True,
+            "tokenFilePresent": True,
+            "tokenFileValidJson": False,
+            "hasRefreshToken": None,
+            "tokenExpired": None,
+            "authenticated": None,
+            "reason": "token_file_opaque_format",
+        }
+
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return {
+            "tokenFileConfigured": True,
+            "tokenFilePresent": True,
+            "tokenFileValidJson": False,
+            "hasRefreshToken": None,
+            "tokenExpired": None,
+            "authenticated": False,
+            "reason": "token_file_invalid_json",
+        }
+
+    if not isinstance(data, dict):
+        return {
+            "tokenFileConfigured": True,
+            "tokenFilePresent": True,
+            "tokenFileValidJson": False,
+            "hasRefreshToken": None,
+            "tokenExpired": None,
+            "authenticated": False,
+            "reason": "token_file_not_object",
+        }
+
+    has_refresh = bool(data.get("refresh_token") or data.get("refreshToken"))
+    has_access = bool(data.get("access_token") or data.get("accessToken") or data.get("token"))
+    raw_expiry = (
+        data.get("expiry")
+        if "expiry" in data
+        else data.get("expires_at")
+        if "expires_at" in data
+        else data.get("expiresAt")
+        if "expiresAt" in data
+        else data.get("exp")
+    )
+    expiry_ts = _parse_token_expiry(raw_expiry)
+    token_expired: Optional[bool] = None if expiry_ts is None else (expiry_ts <= time.time())
+
+    if token_expired is True and not has_refresh:
+        authenticated: Optional[bool] = False
+        reason = "token_expired_no_refresh"
+    elif has_access or has_refresh:
+        authenticated = True
+        reason = "token_present_refreshable" if (token_expired is True and has_refresh) else "token_present"
+    else:
+        authenticated = False
+        reason = "token_fields_missing"
+
+    return {
+        "tokenFileConfigured": True,
+        "tokenFilePresent": True,
+        "tokenFileValidJson": True,
+        "hasRefreshToken": has_refresh,
+        "tokenExpired": token_expired,
+        "authenticated": authenticated,
+        "reason": reason,
+    }
+
+
+async def _signin_status_handler(request: web.Request) -> web.Response:
+    """Report real login-session state from the hub plus non-secret token metadata."""
+    session: aiohttp.ClientSession = request.app["client_session"]
+    target: _UpstreamTarget = request.app["hub_target"]
+    auth: HubSessionAuth = request.app["auth"]
+    oauth_token_file: str = request.app.get("oauth_token_file", "")
+
+    result: dict[str, Any] = _inspect_oauth_token_file(oauth_token_file)
+    result["hubReady"] = False
+    result["loginActive"] = False
+    result["loginMode"] = ""
+
+    try:
+        status, data = await _hub_rpc_post(session, target, auth, GET_LOGIN_SESSION_PATH, {})
+        if status == 200 and isinstance(data, dict):
+            result["hubReady"] = True
+            result["loginActive"] = bool(data.get("active"))
+            mode = data.get("mode")
+            result["loginMode"] = mode if isinstance(mode, str) else ""
+    except (aiohttp.ClientError, OSError, asyncio.TimeoutError) as exc:
+        LOGGER.debug("Sign-in status hub check failed: %s", exc)
+
+    return web.json_response(result, headers={"Cache-Control": "no-store"})
+
+
 async def _signin_start_handler(request: web.Request) -> web.Response:
     session: aiohttp.ClientSession = request.app["client_session"]
     target: _UpstreamTarget = request.app["hub_target"]
@@ -1274,6 +1441,7 @@ def create_app(
 
     app.router.add_get("/_signin", _signin_get_handler)
     app.router.add_get("/_signin/", _signin_get_handler)
+    app.router.add_get("/_signin/status", _signin_status_handler)
     app.router.add_post("/_signin/start", _signin_start_handler)
     app.router.add_post("/_signin/submit", _signin_submit_handler)
 

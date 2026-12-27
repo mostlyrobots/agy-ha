@@ -253,14 +253,32 @@ stop_daemon() {
   pkill -f "agy.*remote-control serve" 2>/dev/null || true
 }
 
+has_usable_oauth_token() {
+  local TOKEN_FILE="$1"
+  [ -s "${TOKEN_FILE}" ] || return 1
+  local FIRST_CHAR
+  FIRST_CHAR="$(sed -n '/[^[:space:]]/{s/^[[:space:]]*\(.\).*/\1/p;q;}' "${TOKEN_FILE}" 2>/dev/null || true)"
+  # Non-JSON opaque token format: defer validation to agy itself.
+  if [ "${FIRST_CHAR}" != "{" ]; then
+    return 0
+  fi
+  jq -e '
+    type == "object" and
+    (
+      ((.refresh_token // .refreshToken // "") | tostring | length > 0) or
+      ((.access_token // .accessToken // .token // "") | tostring | length > 0)
+    )
+  ' "${TOKEN_FILE}" >/dev/null 2>&1
+}
+
 daemon_supervisor_loop() {
   echo "[Antigravity] Remote-control supervisor started (auto_start=${AUTO_START_DAEMON}, instance=${FULL_INSTANCE_NAME})."
   local TOKEN_FILE="/data/.gemini/antigravity-cli/antigravity-oauth-token"
-  local LAST_TOKEN_MTIME=""
+  local LAST_TOKEN_SIG=""
 
   while true; do
     if [ "${AUTO_START_DAEMON}" = "true" ]; then
-      if [ -s "${TOKEN_FILE}" ]; then
+      if has_usable_oauth_token "${TOKEN_FILE}"; then
         rm -f /tmp/auth_notice_printed
         ensure_remote_control_hostname
         echo "[Antigravity] Starting agy remote-control serve (Instance: ${FULL_INSTANCE_NAME})..."
@@ -275,11 +293,11 @@ daemon_supervisor_loop() {
 
         if [ "${EXIT_CODE}" -eq 3 ]; then
           echo "[Antigravity] remote-control serve exited with status 3 (unauthenticated or unregistered). Waiting for token update..."
-          LAST_TOKEN_MTIME="$(stat -c %Y "${TOKEN_FILE}" 2>/dev/null || echo "")"
-          while [ -s "${TOKEN_FILE}" ]; do
-            local CUR_MTIME
-            CUR_MTIME="$(stat -c %Y "${TOKEN_FILE}" 2>/dev/null || echo "")"
-            if [ "${CUR_MTIME}" != "${LAST_TOKEN_MTIME}" ]; then
+          LAST_TOKEN_SIG="$(stat -c '%Y:%s' "${TOKEN_FILE}" 2>/dev/null || echo "")"
+          while has_usable_oauth_token "${TOKEN_FILE}"; do
+            local CUR_SIG
+            CUR_SIG="$(stat -c '%Y:%s' "${TOKEN_FILE}" 2>/dev/null || echo "")"
+            if [ "${CUR_SIG}" != "${LAST_TOKEN_SIG}" ]; then
               break
             fi
             sleep 5
@@ -396,5 +414,6 @@ else
     --listen-port 8099 \
     --hub-url http://127.0.0.1:4400 \
     --token-file /tmp/agy-hub-token \
-    --terminal-url http://127.0.0.1:8098
+    --terminal-url http://127.0.0.1:8098 \
+    --oauth-token-file /data/.gemini/antigravity-cli/antigravity-oauth-token
 fi
