@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.3
+
+- **Clipboard & Popup Fallbacks for HA Ingress**: Added a `navigator.clipboard.writeText()` shim (with `execCommand("copy")` and selectable `<input>` + clickable `Open in New Tab` overlay fallback) and a popup-blocked `window.open()` fallback directly inside the native `agy --hub` Web UI. Improved the `/_signin/` fallback page to use a click-to-select read-only URL input with proper copy error styling.
+- **Improved Auth Status & Token Checks**: Added `GET /_signin/status` combining `GetLoginSession` from `agy --hub` with non-secret token metadata checks, replaced the bare `[ -s ]` check in `run.sh` with `has_usable_oauth_token()`, and switched the exit-code-3 wait loop to track `mtime:size`.
+
 ## 1.2.2
 
 - **Pure-Browser Google Sign-In**: Google login now automatically switches to copy-paste auth-code mode in the browser (no terminal or `ui_mode: tui` required), replacing the v1.2.1 terminal-redirect gate.
