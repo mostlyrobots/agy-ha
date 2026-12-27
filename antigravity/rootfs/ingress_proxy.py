@@ -178,6 +178,125 @@ def _build_ingress_shim(prefix: str, csrf_token: str) -> str:
                 "  }",
             ]
         )
+    # WHY: HA Ingress iframes (and plain HTTP LAN) block navigator.clipboard.writeText and some popups.
+    lines.extend(
+        [
+            "  function agyFallbackCopy(text) {",
+            '    var prevFocus = document.activeElement;',
+            '    var ta = document.createElement("textarea");',
+            "    ta.value = text;",
+            '    ta.setAttribute("readonly", "");',
+            '    ta.style.position = "fixed";',
+            '    ta.style.left = "-9999px";',
+            '    ta.style.top = "0";',
+            "    document.body.appendChild(ta);",
+            "    ta.focus();",
+            "    ta.select();",
+            "    try { ta.setSelectionRange(0, text.length); } catch (_err) { void _err; }",
+            "    var ok = false;",
+            '    try { ok = document.execCommand("copy"); } catch (_err) { void _err; ok = false; }',
+            "    document.body.removeChild(ta);",
+            "    if (prevFocus && typeof prevFocus.focus === \"function\") {",
+            "      try { prevFocus.focus(); } catch (_err) { void _err; }",
+            "    }",
+            "    return ok;",
+            "  }",
+            "  function agyShowCopyOverlay(text) {",
+            '    var existing = document.getElementById("__agy_copy_fallback__");',
+            "    if (existing && existing.parentNode) {",
+            "      existing.parentNode.removeChild(existing);",
+            "    }",
+            '    var box = document.createElement("div");',
+            '    box.id = "__agy_copy_fallback__";',
+            '    box.style.cssText = "position:fixed;left:16px;right:16px;bottom:16px;z-index:2147483647;background:#181825;color:#cdd6f4;border:1px solid #45475a;border-radius:10px;padding:12px 14px;box-shadow:0 8px 32px rgba(0,0,0,0.5);font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:13px;";',
+            '    var title = document.createElement("div");',
+            '    title.style.cssText = "margin:0 0 8px;font-weight:600;color:#f9e2af;";',
+            '    var isHttpUrl = /^https?:\\/\\//i.test(text);',
+            '    title.textContent = isHttpUrl ? "Clipboard blocked — copy or open this link:" : "Clipboard blocked — press Ctrl+C / Cmd+C to copy:";',
+            "    box.appendChild(title);",
+            '    var row = document.createElement("div");',
+            '    row.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center;";',
+            '    var input = document.createElement("input");',
+            '    input.type = "text";',
+            "    input.readOnly = true;",
+            "    input.value = text;",
+            '    input.style.cssText = "flex:1;min-width:180px;padding:6px 8px;border:1px solid #45475a;border-radius:6px;background:#11111b;color:#89b4fa;font-family:monospace;font-size:12px;";',
+            '    input.addEventListener("click", function() { input.select(); });',
+            "    row.appendChild(input);",
+            "    if (isHttpUrl) {",
+            '      var openLink = document.createElement("a");',
+            "      openLink.href = text;",
+            '      openLink.target = "_blank";',
+            '      openLink.rel = "noopener noreferrer";',
+            '      openLink.textContent = "Open in New Tab";',
+            '      openLink.style.cssText = "padding:6px 12px;border-radius:6px;background:#89b4fa;color:#11111b;font-weight:600;text-decoration:none;white-space:nowrap;";',
+            "      row.appendChild(openLink);",
+            "    }",
+            '    var closeBtn = document.createElement("button");',
+            '    closeBtn.type = "button";',
+            '    closeBtn.textContent = "Close";',
+            '    closeBtn.style.cssText = "padding:6px 10px;border:none;border-radius:6px;background:#313244;color:#cdd6f4;cursor:pointer;";',
+            '    closeBtn.addEventListener("click", function() { if (box.parentNode) { box.parentNode.removeChild(box); } });',
+            "    row.appendChild(closeBtn);",
+            "    box.appendChild(row);",
+            "    if (document.body) {",
+            "      document.body.appendChild(box);",
+            "      input.focus();",
+            "      input.select();",
+            "    }",
+            "  }",
+            '  if (typeof navigator !== "undefined") {',
+            '    var existingClipboard = navigator.clipboard;',
+            '    var origWriteText = existingClipboard && typeof existingClipboard.writeText === "function" ? existingClipboard.writeText.bind(existingClipboard) : null;',
+            "    var patchedWriteText = function(rawText) {",
+            '      var text = rawText == null ? "" : String(rawText);',
+            "      if (origWriteText) {",
+            "        return origWriteText(text).catch(function(err) {",
+            "          if (agyFallbackCopy(text)) {",
+            "            return;",
+            "          }",
+            "          agyShowCopyOverlay(text);",
+            "          throw err;",
+            "        });",
+            "      }",
+            "      if (agyFallbackCopy(text)) {",
+            "        return Promise.resolve();",
+            "      }",
+            "      agyShowCopyOverlay(text);",
+            '      return Promise.reject(new Error("Clipboard unavailable; copy manually."));',
+            "    };",
+            "    if (existingClipboard && origWriteText) {",
+            "      try {",
+            '        Object.defineProperty(existingClipboard, "writeText", { value: patchedWriteText, configurable: true, writable: true });',
+            "      } catch (_err) {",
+            "        void _err;",
+            "      }",
+            "    } else if (!existingClipboard) {",
+            "      try {",
+            '        Object.defineProperty(navigator, "clipboard", { value: { writeText: patchedWriteText }, configurable: true });',
+            "      } catch (_err) {",
+            "        void _err;",
+            "      }",
+            "    }",
+            "  }",
+            '  if (typeof window.open === "function") {',
+            "    var origWindowOpen = window.open;",
+            "    window.open = function(url) {",
+            "      var popup = null;",
+            "      try {",
+            "        popup = origWindowOpen.apply(this, arguments);",
+            "      } catch (_err) {",
+            "        void _err;",
+            "        popup = null;",
+            "      }",
+            '      if (!popup && typeof url === "string" && /^https?:\\/\\//i.test(url)) {',
+            "        agyShowCopyOverlay(url);",
+            "      }",
+            "      return popup;",
+            "    };",
+            "  }",
+        ]
+    )
     if prefix:
         lines.extend(
             [
@@ -664,7 +783,7 @@ def _signin_page_response(ingress_path: str) -> web.Response:
         "<div class='row'><button id='start-btn' type='button'>Get Google Sign-In Link</button></div>"
         "<div id='link-section' class='hidden'>"
         "<p>1. Open this link in a new tab (or copy it), sign in with Google, and copy the code shown:</p>"
-        "<div id='auth-url-text' class='url-box'></div>"
+        "<input id='auth-url-text' type='text' readonly class='url-box' style='width:100%;border:1px solid #45475a;box-sizing:border-box;'>"
         "<div class='row'>"
         "<a id='auth-link' class='btn' href='#' target='_blank' rel='noopener'>Open Sign-In Page</a>"
         "<button id='copy-btn' class='secondary' type='button'>Copy Link</button>"
@@ -692,11 +811,14 @@ def _signin_page_response(ingress_path: str) -> web.Response:
         "function setStatus(msg,isErr){statusEl.textContent=msg;statusEl.className=isErr?'status error':'status';}"
         "function fallbackCopy(text){"
         "var ta=document.createElement('textarea');"
-        "ta.value=text;ta.style.position='fixed';ta.style.opacity='0';"
+        "ta.value=text;ta.setAttribute('readonly','');"
+        "ta.style.position='fixed';ta.style.left='-9999px';ta.style.top='0';"
         "document.body.appendChild(ta);ta.focus();ta.select();"
+        "try{ta.setSelectionRange(0,text.length);}catch(_err){void _err;}"
         "var ok=false;"
-        "try{ok=document.execCommand('copy');}catch(_err){ok=false;}"
+        "try{ok=document.execCommand('copy');}catch(_err){void _err;ok=false;}"
         "document.body.removeChild(ta);return ok;}"
+        "authUrlText.addEventListener('click',function(){authUrlText.select();});"
         "startBtn.addEventListener('click',function(){"
         "startBtn.disabled=true;setStatus('Requesting Google sign-in link...',false);"
         "fetch(base+'start',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})"
@@ -705,7 +827,7 @@ def _signin_page_response(ingress_path: str) -> web.Response:
         "if(!res.ok||!res.data||!res.data.authUrl){"
         "setStatus((res.data&&res.data.error)||'Could not get sign-in link.',true);return;}"
         "currentUrl=res.data.authUrl;"
-        "authUrlText.textContent=currentUrl;"
+        "authUrlText.value=currentUrl;"
         "authLink.href=currentUrl;"
         "linkSection.className='';"
         "setStatus('Sign-in link ready.',false);})"
@@ -713,10 +835,14 @@ def _signin_page_response(ingress_path: str) -> web.Response:
         ".finally(function(){startBtn.disabled=false;});});"
         "copyBtn.addEventListener('click',function(){"
         "if(!currentUrl){return;}"
+        "function showCopyResult(ok){"
+        "if(ok){setStatus('Link copied to clipboard.',false);return;}"
+        "authUrlText.focus();authUrlText.select();"
+        "setStatus('Copy blocked by browser; link selected — press Ctrl+C / Cmd+C.',true);}"
         "if(navigator.clipboard&&navigator.clipboard.writeText){"
-        "navigator.clipboard.writeText(currentUrl).then(function(){setStatus('Link copied to clipboard.',false);})"
-        ".catch(function(){setStatus(fallbackCopy(currentUrl)?'Link copied to clipboard.':'Copy failed; please copy the link manually.',false);});"
-        "}else{setStatus(fallbackCopy(currentUrl)?'Link copied to clipboard.':'Copy failed; please copy the link manually.',false);}});"
+        "navigator.clipboard.writeText(currentUrl).then(function(){showCopyResult(true);})"
+        ".catch(function(){showCopyResult(fallbackCopy(currentUrl));});"
+        "}else{showCopyResult(fallbackCopy(currentUrl));}});"
         "submitBtn.addEventListener('click',function(){"
         "var code=(codeInput.value||'').trim();"
         "if(!code){setStatus('Please paste the authorization code first.',true);return;}"
