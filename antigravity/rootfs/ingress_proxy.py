@@ -1107,20 +1107,20 @@ async def _signin_start_handler(request: web.Request) -> web.Response:
 
 def _validate_callback_url(raw_url: str) -> Optional[str]:
     """Validate and rewrite a local OAuth callback URL to 127.0.0.1, preventing SSRF."""
-    parsed = urlsplit(raw_url.strip())
+    try:
+        parsed = urlsplit(raw_url.strip())
+        port = parsed.port
+    except ValueError:
+        return None
     if parsed.scheme != "http":
         return None
     if parsed.hostname not in ("localhost", "127.0.0.1"):
         return None
     if parsed.username is not None or parsed.password is not None:
         return None
-    try:
-        port = parsed.port
-    except ValueError:
-        return None
     if port is None or port < 1024 or port > 65535 or port in (4400, 8098, 8099):
         return None
-    if not parsed.path.startswith("/auth/callback"):
+    if parsed.path not in ("/auth/callback", "/auth/callback/"):
         return None
     query = f"?{parsed.query}" if parsed.query else ""
     return f"http://127.0.0.1:{port}{parsed.path}{query}"
