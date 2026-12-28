@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.4
+
+- **Home Assistant Configuration Labels (`translations/en.yaml`)**: Added clear names and descriptions directly on the add-on Configuration page explaining `ui_mode: "hub"` browser sign-in, `/_signin/`, and `tui` fallback.
+- **Native Browser Copy in `tmux`**: Disabled `tmux` mouse capture (`set -g mouse off`) and enabled `set -s set-clipboard on` so normal mouse drag selection and `Ctrl+C` / `Cmd+C` work inside the TUI without holding `Shift`.
+- **Paste-Callback Helper (`POST /_signin/callback`)**: Added a validated localhost-only `/auth/callback` forwarder on `/_signin/` so anyone who lands on `http://localhost:<port>/auth/callback?...` can paste the URL directly instead of running `curl` in `2:bash`.
+
 ## 1.2.3
 
 - **Clipboard & Popup Fallbacks for HA Ingress**: Added a `navigator.clipboard.writeText()` shim (with `execCommand("copy")` and selectable `<input>` + clickable `Open in New Tab` overlay fallback) and a popup-blocked `window.open()` fallback directly inside the native `agy --hub` Web UI. Improved the `/_signin/` fallback page to use a click-to-select read-only URL input with proper copy error styling.

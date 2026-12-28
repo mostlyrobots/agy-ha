@@ -795,6 +795,12 @@ def _signin_page_response(ingress_path: str) -> web.Response:
         "<input id='code-input' type='text' placeholder='Paste authorization code here' autocomplete='off'>"
         "<button id='submit-btn' type='button'>Submit Code</button>"
         "</div></div>"
+        "<p style='margin:1rem 0 0.5rem;font-size:0.85rem;color:#a6adc8;'>"
+        "Or landed on a <code>http://localhost:&lt;port&gt;/auth/callback?...</code> page? Paste that full URL here:</p>"
+        "<div class='row'>"
+        "<input id='cb-input' type='text' placeholder='http://localhost:.../auth/callback?...' autocomplete='off'>"
+        "<button id='cb-btn' class='secondary' type='button'>Forward Callback</button>"
+        "</div>"
         "<div id='status' class='status'></div>"
         "<p style='margin:1.25rem 0 0;font-size:0.85rem;'>"
         f"<a href='{safe_home_url}' style='color:#6c7086;text-decoration:underline;'>Back to Web UI</a></p>"
@@ -808,6 +814,8 @@ def _signin_page_response(ingress_path: str) -> web.Response:
         "var copyBtn=document.getElementById('copy-btn');"
         "var codeInput=document.getElementById('code-input');"
         "var submitBtn=document.getElementById('submit-btn');"
+        "var cbInput=document.getElementById('cb-input');"
+        "var cbBtn=document.getElementById('cb-btn');"
         "var statusEl=document.getElementById('status');"
         "var currentUrl='';"
         "function setStatus(msg,isErr){statusEl.textContent=msg;statusEl.className=isErr?'status error':'status';}"
@@ -857,6 +865,18 @@ def _signin_page_response(ingress_path: str) -> web.Response:
         "window.location.href=home;})"
         ".catch(function(err){setStatus('Submit failed: '+String(err),true);})"
         ".finally(function(){submitBtn.disabled=false;});});"
+        "cbBtn.addEventListener('click',function(){"
+        "var cbUrl=(cbInput.value||'').trim();"
+        "if(!cbUrl){setStatus('Please paste the full localhost callback URL first.',true);return;}"
+        "cbBtn.disabled=true;setStatus('Forwarding OAuth callback to local listener...',false);"
+        "fetch(base+'callback',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:cbUrl})})"
+        ".then(function(r){return r.json().then(function(d){return{ok:r.ok,data:d};});})"
+        ".then(function(res){"
+        "if(!res.ok){setStatus((res.data&&res.data.error)||'Callback forwarding failed.',true);return;}"
+        "setStatus('Callback delivered! Redirecting to Web UI...',false);"
+        "window.location.href=home;})"
+        ".catch(function(err){setStatus('Callback request failed: '+String(err),true);})"
+        ".finally(function(){cbBtn.disabled=false;});});"
         "})();</script></body></html>"
     )
     return web.Response(status=200, text=html, content_type="text/html", charset="utf-8")
@@ -1083,6 +1103,64 @@ async def _signin_start_handler(request: web.Request) -> web.Response:
     except (aiohttp.ClientError, OSError, asyncio.TimeoutError) as exc:
         LOGGER.warning("Sign-in start failed: %s", exc)
         return web.json_response({"error": f"Hub unavailable: {exc}"}, status=503)
+
+
+def _validate_callback_url(raw_url: str) -> Optional[str]:
+    """Validate and rewrite a local OAuth callback URL to 127.0.0.1, preventing SSRF."""
+    parsed = urlsplit(raw_url.strip())
+    if parsed.scheme != "http":
+        return None
+    if parsed.hostname not in ("localhost", "127.0.0.1"):
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port is None or port < 1024 or port > 65535 or port in (4400, 8098, 8099):
+        return None
+    if not parsed.path.startswith("/auth/callback"):
+        return None
+    query = f"?{parsed.query}" if parsed.query else ""
+    return f"http://127.0.0.1:{port}{parsed.path}{query}"
+
+
+async def _signin_callback_handler(request: web.Request) -> web.Response:
+    """Forward a pasted http://localhost:<port>/auth/callback?... URL inside the container."""
+    try:
+        payload = await request.json()
+    except (ValueError, TypeError, UnicodeDecodeError):
+        return web.json_response({"error": "Invalid JSON body."}, status=400)
+
+    if not isinstance(payload, dict):
+        return web.json_response({"error": "JSON body must be an object."}, status=400)
+    raw_url = payload.get("url")
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        return web.json_response({"error": "Callback URL is required."}, status=400)
+
+    safe_url = _validate_callback_url(raw_url)
+    if safe_url is None:
+        return web.json_response(
+            {"error": "URL must be http://localhost:<port>/auth/callback?... (port 1024-65535)."},
+            status=400,
+        )
+
+    session: aiohttp.ClientSession = request.app["client_session"]
+    try:
+        timeout = aiohttp.ClientTimeout(total=10)
+        async with session.get(safe_url, allow_redirects=False, timeout=timeout) as resp:
+            if 200 <= resp.status < 400:
+                return web.json_response({"ok": True, "status": resp.status})
+            return web.json_response(
+                {"error": f"Local callback listener returned HTTP {resp.status}."},
+                status=502,
+            )
+    except (aiohttp.ClientError, OSError, asyncio.TimeoutError) as exc:
+        return web.json_response(
+            {"error": f"Could not reach local callback listener: {exc}"},
+            status=502,
+        )
 
 
 async def _signin_submit_handler(request: web.Request) -> web.Response:
@@ -1441,6 +1519,7 @@ def create_app(
     app.router.add_get("/_signin/", _signin_get_handler)
     app.router.add_get("/_signin/status", _signin_status_handler)
     app.router.add_post("/_signin/start", _signin_start_handler)
+    app.router.add_post("/_signin/callback", _signin_callback_handler)
     app.router.add_post("/_signin/submit", _signin_submit_handler)
 
     if cleaned_terminal:

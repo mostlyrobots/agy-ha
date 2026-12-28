@@ -1,0 +1,24 @@
+configuration:
+  instance_name:
+    name: Remote Control Instance Name
+    description: >-
+      Prefix shown for this Home Assistant system in Antigravity Remote Control
+      (https://antigravity.google.com). Defaults to "homeassistant".
+  auto_start_remote_control:
+    name: Auto-Start Remote Control Daemon
+    description: >-
+      Automatically launch and supervise `agy remote-control serve` once a
+      usable Google OAuth token is present in /data/.gemini.
+  ui_mode:
+    name: Sidebar UI Mode
+    description: >-
+      "hub" (recommended) opens the native Antigravity Web UI with pure-browser
+      Google auth-code sign-in (or append /_signin/ to the Ingress URL for the
+      copy-link & paste-callback helper — no localhost callback or terminal
+      required). "tui" opens the persistent tmux terminal directly.
+  git_user_name:
+    name: Git User Name
+    description: Optional global Git user.name configured inside the add-on.
+  git_user_email:
+    name: Git User Email
+    description: Optional global Git user.email configured inside the add-on.
