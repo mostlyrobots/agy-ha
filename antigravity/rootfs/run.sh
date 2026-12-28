@@ -218,14 +218,16 @@ EOF
 cat > /root/.tmux.conf << 'EOF'
 set -g default-terminal "xterm-256color"
 set -ga terminal-overrides ",xterm-256color:Tc"
-set -g mouse on
+# WHY: Keep mouse off so browser-native text selection & Ctrl+C/Cmd+C work inside HA Ingress.
+set -g mouse off
+set -s set-clipboard on
 set -g history-limit 50000
 set -g base-index 1
 setw -g pane-base-index 1
 set -g renumber-windows on
 set -s escape-time 10
 
-# Easy window switching with Alt+1 / Alt+2 or mouse click on status bar
+# Easy window switching with Alt+1 / Alt+2
 bind -n M-1 select-window -t 1
 bind -n M-2 select-window -t 2
 
@@ -235,7 +237,7 @@ set -g status-style "bg=#181825,fg=#cdd6f4"
 set -g status-left-length 40
 set -g status-left "#[bg=#89b4fa,fg=#11111b,bold] ANTIGRAVITY #[bg=#313244,fg=#a6e3a1,bold] TURBO #[default] "
 set -g status-right-length 80
-set -g status-right "#[fg=#a6adc8]Click tab or Alt+1:agy Alt+2:bash #[bg=#313244,fg=#cdd6f4] /config "
+set -g status-right "#[fg=#a6adc8]Alt+1:agy Alt+2:bash #[bg=#313244,fg=#cdd6f4] /config "
 setw -g window-status-format "#[fg=#6c7086]  #I:#W  "
 setw -g window-status-current-format "#[bg=#45475a,fg=#cdd6f4,bold]  #I:#W  "
 EOF
